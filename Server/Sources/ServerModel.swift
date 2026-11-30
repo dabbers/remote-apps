@@ -80,7 +80,22 @@ final class ServerModel: ObservableObject {
         refreshPermissions()
     }
 
+    /// True when an earlier copy of the server is already running. Two copies
+    /// (say, a login item and a launch agent) fight over the ports and each
+    /// make a virtual display; the later one should bow out.
+    private var anotherInstanceIsRunning: Bool {
+        guard let bundleID = Bundle.main.bundleIdentifier else { return false }
+        let me = ProcessInfo.processInfo.processIdentifier
+        return NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .contains { $0.processIdentifier != me && $0.processIdentifier < me }
+    }
+
     func start() {
+        if anotherInstanceIsRunning {
+            append("another copy of the server is already running; quitting this one")
+            NSApp.terminate(nil)
+            return
+        }
         stop()
         refreshPairedCount()
         // Before anything is captured: a headless host needs a display to exist.
@@ -90,6 +105,7 @@ final class ServerModel: ObservableObject {
             self?.virtualDisplayActive = VirtualDisplayManager.shared.displayID != nil
             self?.updateDisplayPower()
         }
+        displays.isInUse = { [weak self] in !(self?.deviceOf.isEmpty ?? true) }
         displays.startObserving()
         displays.reconcile()
         updateDisplayPower()

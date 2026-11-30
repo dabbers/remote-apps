@@ -148,6 +148,23 @@ defaults write io.github.dabbers.remoteapps.server virtualDisplayHeight -int 169
 defaults write io.github.dabbers.remoteapps.server virtualDisplayHiDPI -bool false   # 1x
 ```
 
+**Viewing the host over Screen Sharing.** The virtual display is also what
+Screen Sharing shows in Standard mode, so size it for the screen you view from:
+
+```sh
+# the display's own size (points, at 2x) and extra sizes it should offer (pixels, at 1x)
+defaults write io.github.dabbers.remoteapps.server virtualDisplayWidth -int 2560
+defaults write io.github.dabbers.remoteapps.server virtualDisplayHeight -int 1340
+defaults write io.github.dabbers.remoteapps.server virtualDisplayExtraModes -array 5120x1440
+```
+
+Screen Sharing can only switch the host to a size the display offers. For a
+pixel-for-pixel full-screen session, add your screen's exact size to
+`virtualDisplayExtraModes` and choose it under System Settings › Displays on
+the host. In High Performance mode Screen Sharing brings its own display; the
+server then removes its own (unless a client is streaming) and restores it when
+that session ends.
+
 Notes:
 
 - It uses CoreGraphics' **private** `CGVirtualDisplay` API
