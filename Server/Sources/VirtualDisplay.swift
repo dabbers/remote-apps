@@ -25,6 +25,9 @@ final class VirtualDisplayManager {
     static let shared = VirtualDisplayManager()
 
     var onLog: ((String) -> Void)?
+    /// Whether a client is connected. The display is not taken away from under
+    /// a stream.
+    var isInUse: (() -> Bool)?
     /// Called after the display is created or removed.
     var onChange: (() -> Void)?
 
@@ -49,6 +52,22 @@ final class VirtualDisplayManager {
     /// Retina (2x) unless `virtualDisplayHiDPI` is set to false.
     private var hiDPI: Bool {
         UserDefaults.standard.object(forKey: "virtualDisplayHiDPI") as? Bool ?? true
+    }
+
+    /// Further sizes the display offers besides its own, in pixels at 1x:
+    /// `defaults write <bundle id> virtualDisplayExtraModes -array 5120x1440 3840x2160`.
+    ///
+    /// Screen Sharing can only switch the host to a mode the display lists. Give
+    /// it the exact size of the screen you view from and a full-screen session
+    /// is pixel for pixel; without it macOS picks the nearest mode of another
+    /// shape, the picture is stretched to fit and the pointer lands beside
+    /// where it is drawn.
+    private var extraModes: [(width: Int, height: Int)] {
+        (UserDefaults.standard.stringArray(forKey: "virtualDisplayExtraModes") ?? []).compactMap { entry in
+            let parts = entry.lowercased().split(separator: "x").compactMap { Int($0) }
+            guard parts.count == 2, parts[0] >= 640, parts[1] >= 480, parts[0] <= 8192, parts[1] <= 8192 else { return nil }
+            return (parts[0], parts[1])
+        }
     }
 
     private init() {
@@ -82,6 +101,14 @@ final class VirtualDisplayManager {
             // Created when nothing else is online. It is deliberately kept if a
             // monitor appears later, so a running stream is not pulled off it.
             if display == nil, otherOnlineDisplayCount() == 0 { create() }
+            // Screen Sharing's High Performance mode brings its own display. Two
+            // virtual displays side by side confuse its pointer mapping, so make
+            // way for it unless a client is streaming from ours. Ours comes back
+            // when that session ends and no display is left.
+            if display != nil, screenSharingDisplayIsOnline(), isInUse?() != true {
+                onLog?("Screen Sharing brought its own display; removing ours while it is connected")
+                destroy()
+            }
         }
     }
 
@@ -101,6 +128,18 @@ final class VirtualDisplayManager {
     /// With no monitor attached, an Apple silicon Mac still reports one
     /// 1920×1080 1x display whose vendor and model are the four-character codes
     /// 'unkn' and 'virt'. It is not a real monitor, so it does not count.
+    /// True while a High Performance Screen Sharing session's display is online
+    /// (vendor 'aapl', model 0x1234: "Screen Sharing Virtual Display").
+    private func screenSharingDisplayIsOnline() -> Bool {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return false }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return false }
+        return ids.prefix(Int(count)).contains {
+            $0 != displayID && CGDisplayVendorNumber($0) == 0x6161_706C && CGDisplayModelNumber($0) == 0x1234
+        }
+    }
+
     private func otherOnlineDisplayCount() -> Int {
         var count: UInt32 = 0
         guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return 0 }
@@ -119,8 +158,10 @@ final class VirtualDisplayManager {
         let descriptor = CGVirtualDisplayDescriptor()
         descriptor.setDispatchQueue(DispatchQueue.main)
         descriptor.name = "dabtop Virtual Display"
-        descriptor.maxPixelsWide = UInt32(size.width * factor)
-        descriptor.maxPixelsHigh = UInt32(size.height * factor)
+        // Room for the display's own size at its scale, and each extra size at 1x.
+        let extras = extraModes
+        descriptor.maxPixelsWide = UInt32(max(size.width * factor, extras.map(\.width).max() ?? 0))
+        descriptor.maxPixelsHigh = UInt32(max(size.height * factor, extras.map(\.height).max() ?? 0))
         // ~110 points per inch, so macOS treats it like an ordinary desktop panel.
         descriptor.sizeInMillimeters = CGSize(width: Double(size.width) * 25.4 / 110, height: Double(size.height) * 25.4 / 110)
         descriptor.vendorID = 0xDAB0
@@ -141,13 +182,16 @@ final class VirtualDisplayManager {
         }
         let settings = CGVirtualDisplaySettings()
         settings.hiDPI = hiDPI ? 1 : 0
-        settings.modes = [CGVirtualDisplayMode(width: UInt(size.width), height: UInt(size.height), refreshRate: 60)]
+        settings.modes = ([size] + extras).map {
+            CGVirtualDisplayMode(width: UInt($0.width), height: UInt($0.height), refreshRate: 60)
+        }
         guard created.apply(settings) else {
             onLog?("⚠︎ virtual display rejected \(size.width)×\(size.height)\(hiDPI ? " @2x" : "")")
             return
         }
         display = created
-        onLog?("virtual display created: \(size.width)×\(size.height)\(hiDPI ? " @2x" : "") (id \(created.displayID))")
+        let extraNote = extras.isEmpty ? "" : ", also offering " + extras.map { "\($0.width)×\($0.height)" }.joined(separator: ", ")
+        onLog?("virtual display created: \(size.width)×\(size.height)\(hiDPI ? " @2x" : "") (id \(created.displayID))\(extraNote)")
         onChange?()
         selectMode(on: created.displayID, width: size.width, height: size.height, factor: factor)
     }
@@ -172,10 +216,11 @@ final class VirtualDisplayManager {
                 guard let wanted = modes.first(where: {
                     $0.width == width && $0.height == height && $0.pixelWidth == width * factor
                 }) else { continue }
-                if let current = CGDisplayCopyDisplayMode(id),
-                   current.width == width, current.height == height, current.pixelWidth == width * factor {
-                    return
-                }
+                // Only correct the wrong scale of our own size. Any other mode
+                // was chosen by the user (or Screen Sharing) and is left alone.
+                guard let current = CGDisplayCopyDisplayMode(id) else { continue }
+                if current.width != width || current.height != height { return }
+                if current.pixelWidth == width * factor { return }
                 if CGDisplaySetDisplayMode(id, wanted, nil) == .success {
                     self.onLog?("virtual display switched to \(width)×\(height) at \(factor)x (it had come up in another mode)")
                     return

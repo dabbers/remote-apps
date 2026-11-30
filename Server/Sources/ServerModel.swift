@@ -105,6 +105,7 @@ final class ServerModel: ObservableObject {
             self?.virtualDisplayActive = VirtualDisplayManager.shared.displayID != nil
             self?.updateDisplayPower()
         }
+        displays.isInUse = { [weak self] in !(self?.deviceOf.isEmpty ?? true) }
         displays.startObserving()
         displays.reconcile()
         updateDisplayPower()
