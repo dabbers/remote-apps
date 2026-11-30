@@ -149,6 +149,40 @@ final class VirtualDisplayManager {
         display = created
         onLog?("virtual display created: \(size.width)×\(size.height)\(hiDPI ? " @2x" : "") (id \(created.displayID))")
         onChange?()
+        selectMode(on: created.displayID, width: size.width, height: size.height, factor: factor)
+    }
+
+    /// Puts the new display in the mode that was asked for.
+    ///
+    /// macOS offers a list of modes for the display and remembers the last one
+    /// used for it, so after a restart it can come up in the 1x variant of the
+    /// same size: everything is then drawn at half the intended sharpness, and
+    /// looks tiny when the desktop is viewed over Screen Sharing. The mode list
+    /// is not there the instant the display is created, hence the retries.
+    private func selectMode(on id: CGDirectDisplayID, width: Int, height: Int, factor: Int) {
+        Task { @MainActor [weak self] in
+            for _ in 0..<20 {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard let self, self.displayID == id else { return }
+                let options = [kCGDisplayShowDuplicateLowResolutionModes as String: true] as CFDictionary
+                guard let list = CGDisplayCopyAllDisplayModes(id, options) else { continue }
+                let modes = (0..<CFArrayGetCount(list)).map {
+                    unsafeBitCast(CFArrayGetValueAtIndex(list, $0), to: CGDisplayMode.self)
+                }
+                guard let wanted = modes.first(where: {
+                    $0.width == width && $0.height == height && $0.pixelWidth == width * factor
+                }) else { continue }
+                if let current = CGDisplayCopyDisplayMode(id),
+                   current.width == width, current.height == height, current.pixelWidth == width * factor {
+                    return
+                }
+                if CGDisplaySetDisplayMode(id, wanted, nil) == .success {
+                    self.onLog?("virtual display switched to \(width)×\(height) at \(factor)x (it had come up in another mode)")
+                    return
+                }
+            }
+            self?.onLog?("⚠︎ could not put the virtual display in \(width)×\(height) at \(factor)x")
+        }
     }
 
     private func destroy() {
