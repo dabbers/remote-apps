@@ -204,13 +204,37 @@ final class InputInjector {
         "_": 27, "+": 24, "{": 33, "}": 30, "|": 42, ":": 41, "\"": 39, "<": 43, ">": 47, "?": 44, "~": 50,
     ]
 
+    /// Left-hand modifier keys, in press order.
+    private static let modifierKeys: [(flag: CGEventFlags, code: CGKeyCode)] = [
+        (.maskControl, 59), (.maskAlternate, 58), (.maskShift, 56), (.maskCommand, 55),
+    ]
+
+    /// Posts a key with its modifiers actually pressed around it. The flags on
+    /// the key event are enough for AppKit apps, but toolkits that track the
+    /// modifier keys themselves (SDL: scrcpy, games) never see a modifier that
+    /// was only a flag, and took ⌘V for a bare "v". Posting a modifier's key
+    /// code yields the flagsChanged event a real press does.
     private func postKeyCode(_ code: CGKeyCode, flags: CGEventFlags) {
+        let held = Self.modifierKeys.filter { flags.contains($0.flag) }
+        var current = CGEventFlags()
+        for modifier in held {
+            current.insert(modifier.flag)
+            let press = CGEvent(keyboardEventSource: source, virtualKey: modifier.code, keyDown: true)
+            press?.flags = current
+            post(press)
+        }
         let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true)
         let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
         down?.flags = flags
         up?.flags = flags
         post(down)
         post(up)
+        for modifier in held.reversed() {
+            current.remove(modifier.flag)
+            let release = CGEvent(keyboardEventSource: source, virtualKey: modifier.code, keyDown: false)
+            release?.flags = current
+            post(release)
+        }
     }
 
     /// US-QWERTY character → virtual key code, for posting modifier shortcuts.
